@@ -60,6 +60,27 @@ async def validate_proxy_api_key_authorization(authorization: str | None) -> Api
 # --- Dashboard session auth ---
 
 
+async def validate_dashboard_or_api_key(request: Request) -> None:
+    """Allow dashboard endpoints to accept either a dashboard session cookie
+    or a valid Bearer api-key. Used for machine-to-machine clients
+    (e.g. codex-multi) that manage accounts without going through the UI."""
+    settings = await get_settings_cache().get()
+
+    auth_header = request.headers.get("Authorization") or request.headers.get("authorization")
+    if auth_header and settings.api_key_auth_enabled:
+        token = _extract_bearer_token(auth_header)
+        if token:
+            async with get_background_session() as session:
+                service = ApiKeysService(ApiKeysRepository(session))
+                try:
+                    await service.validate_key(token)
+                    return
+                except ApiKeyInvalidError as exc:
+                    raise DashboardAuthError(str(exc)) from exc
+
+    await validate_dashboard_session(request)
+
+
 async def validate_dashboard_session(request: Request) -> None:
     settings = await get_settings_cache().get()
     requires_auth = settings.password_hash is not None or settings.totp_required_on_login

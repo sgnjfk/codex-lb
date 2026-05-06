@@ -106,3 +106,53 @@ async def test_delete_missing_account_returns_404(async_client):
     assert response.status_code == 404
     payload = response.json()
     assert payload["error"]["code"] == "account_not_found"
+
+
+@pytest.mark.asyncio
+async def test_accounts_endpoint_accepts_api_key_when_auth_enabled(async_client):
+    """When dashboard auth is enabled (password set), /api/accounts must
+    accept a valid Bearer api-key as an alternative to a session cookie.
+    Used by codex-multi for machine-to-machine access."""
+    from app.core.config.settings_cache import get_settings_cache
+
+    setup = await async_client.post(
+        "/api/dashboard-auth/password/setup",
+        json={"password": "correct horse battery staple"},
+    )
+    assert setup.status_code == 200
+
+    create_key = await async_client.post(
+        "/api/api-keys/",
+        json={"name": "codex-multi", "allowedModels": [], "limits": []},
+    )
+    assert create_key.status_code == 200
+    api_key = create_key.json()["key"]
+    assert api_key.startswith("sk-clb-")
+
+    from app.db.models import DashboardSettings
+    from app.db.session import SessionLocal
+
+    async with SessionLocal() as session:
+        settings_row = await session.get(DashboardSettings, 1)
+        assert settings_row is not None
+        settings_row.api_key_auth_enabled = True
+        await session.commit()
+
+    await get_settings_cache().invalidate()
+    async_client.cookies.clear()
+
+    no_auth = await async_client.get("/api/accounts")
+    assert no_auth.status_code == 401
+
+    bad_key = await async_client.get(
+        "/api/accounts",
+        headers={"Authorization": "Bearer sk-clb-not-a-real-key"},
+    )
+    assert bad_key.status_code == 401
+
+    good_key = await async_client.get(
+        "/api/accounts",
+        headers={"Authorization": f"Bearer {api_key}"},
+    )
+    assert good_key.status_code == 200
+    assert "accounts" in good_key.json()
